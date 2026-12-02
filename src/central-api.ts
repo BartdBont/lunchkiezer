@@ -1,6 +1,7 @@
 import { Command, UiSchema } from "@effect/ui"
 import { Effect, Redacted, Schema } from "effect"
-import { API_ORIGIN } from "./round-api.ts"
+import { API_ORIGIN, makeSession } from "./round-api.ts"
+import { History, Team } from "./schema.ts"
 
 const Secret = Schema.Redacted(Schema.String)
 export const CentralTeam = Schema.Struct({
@@ -18,12 +19,18 @@ const decodeTeams = Schema.decodeUnknownSync(Schema.Struct({
   }))
 }))
 const decodeCreated = Schema.decodeUnknownSync(Schema.Struct({ teamId: Schema.String, teamName: Schema.String }))
+const decodeRound = Schema.decodeUnknownSync(Team)
+const decodeHistory = Schema.decodeUnknownSync(History)
 
 export const CentralMessages = {
   ReceivedTeams: { teams: Schema.Array(CentralTeam), revision: Schema.Int },
   FailedTeams: { error: Schema.String, retryable: Schema.Boolean, revision: Schema.Int },
   CreatedTeam: { teamId: Schema.String, operationId: Schema.String },
   FailedCreate: { error: Schema.String, retryable: Schema.Boolean, operationId: Schema.String },
+  ReceivedDetailRound: { teamId: Schema.String, generation: Schema.Int, team: Team },
+  FailedDetailRound: { teamId: Schema.String, generation: Schema.Int, error: Schema.String },
+  ReceivedDetailHistory: { teamId: Schema.String, generation: Schema.Int, before: Schema.NullOr(Schema.String), history: History },
+  FailedDetailHistory: { teamId: Schema.String, generation: Schema.Int, error: Schema.String },
   CopiedLink: { label: Schema.String },
   FailedCopy: { label: Schema.String }
 }
@@ -58,6 +65,31 @@ async function call(
 }
 
 export function makeCentralCommands(token: Redacted.Redacted<string>) {
+  const RequestDetailRound = Command.make("RequestDetailRound", {
+    args: { teamId: Schema.String, generation: Schema.Int, credential: Secret }, mode: "concurrent"
+  }, ({ teamId, generation, credential }) => Effect.tryPromise({
+    try: async signal => {
+      const outcome = await makeSession(Redacted.value(credential)).request("/api/round", signal)
+      if ("error" in outcome) return Message.FailedDetailRound({ teamId, generation, error: outcome.error })
+      if (!outcome.data || typeof outcome.data !== "object" || !("teamId" in outcome.data) || outcome.data.teamId !== teamId)
+        return Message.FailedDetailRound({ teamId, generation, error: OFFLINE })
+      return Message.ReceivedDetailRound({ teamId, generation, team: decodeRound(outcome.data) })
+    },
+    catch: () => Message.FailedDetailRound({ teamId, generation, error: OFFLINE })
+  }).pipe(Effect.catch(error => Effect.succeed(error))))
+
+  const RequestDetailHistory = Command.make("RequestDetailHistory", {
+    args: { teamId: Schema.String, generation: Schema.Int, before: Schema.NullOr(Schema.String), credential: Secret }, mode: "concurrent"
+  }, ({ teamId, generation, before, credential }) => Effect.tryPromise({
+    try: async signal => {
+      const session = makeSession(Redacted.value(credential))
+      const outcome = await session.history(teamId, before, signal)
+      return "error" in outcome
+        ? Message.FailedDetailHistory({ teamId, generation, error: outcome.error })
+        : Message.ReceivedDetailHistory({ teamId, generation, before, history: decodeHistory(outcome.data) })
+    },
+    catch: () => Message.FailedDetailHistory({ teamId, generation, error: OFFLINE })
+  }).pipe(Effect.catch(error => Effect.succeed(error))))
   const RequestTeams = Command.make(
     "RequestTeams",
     { args: { revision: Schema.Int }, mode: "switch" },
@@ -98,5 +130,5 @@ export function makeCentralCommands(token: Redacted.Redacted<string>) {
     }).pipe(Effect.catch(error => Effect.succeed(error)))
   )
 
-  return { RequestTeams, CreateTeam, CopyLink }
+  return { RequestTeams, CreateTeam, CopyLink, RequestDetailRound, RequestDetailHistory }
 }

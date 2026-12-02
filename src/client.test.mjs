@@ -12,6 +12,7 @@ async function load(name) {
 const { makeTeamSession, browserKey, NO_ACCESS, NO_STORAGE, OFFLINE } = await load('team-session');
 const { parseRoute, shareLink, appBase } = await load('route');
 const { nextOperation } = await load('operation');
+const { isCurrentDetail } = await load('detail-requests');
 
 const key = char => char.repeat(64);
 const json = (status, body) => new Response(JSON.stringify(body), { status });
@@ -39,6 +40,14 @@ function harness({ teams, storage = memoryStorage(), keys = [key('1'), key('2'),
 
 const oc = { teamId: 'online-concepts', teamName: 'Online Concepts' };
 const utrecht = { teamId: 'utrecht', teamName: 'Utrecht' };
+
+test('detail requests reject old teams, generations and views', () => {
+  assert.equal(isCurrentDetail('a', 3, 'detail', 'a', 3, 'detail'), true);
+  assert.equal(isCurrentDetail('b', 2, 'detail', 'a', 2, 'detail'), false);
+  assert.equal(isCurrentDetail('a', 3, 'detail', 'a', 1, 'detail'), false);
+  assert.equal(isCurrentDetail('a', 3, 'history', 'a', 3, 'detail'), false);
+  assert.equal(isCurrentDetail('a', 5, 'history', 'a', 4, 'history'), false);
+});
 
 test('team and admin links of one team share a browser identity', async () => {
   const h = harness({ teams: { team: { ...utrecht, isAdmin: false }, admin: { ...utrecht, isAdmin: true } } });
@@ -85,6 +94,24 @@ test('team context resolves before storage and reports blocked storage', async (
   assert.equal(calls[0].url, '/api/team');
   assert.equal(calls[0].init.cache, 'no-store');
   assert.equal(calls[0].init.headers['X-Participant-Key'], undefined);
+});
+
+test('history checks the team and loads without browser storage or identity headers', async () => {
+  const calls = [];
+  const session = makeTeamSession('team', {
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      return url.endsWith('/api/team') ? json(200, { ...utrecht, isAdmin: false }) : json(200, { entries: [], nextCursor: null });
+    },
+    storage: () => { throw new DOMException('denied', 'SecurityError'); },
+    createKey: () => { throw new Error('unexpected identity'); }, apiOrigin: '',
+  });
+  assert.ok('error' in await session.history('online-concepts', null, AbortSignal.timeout(1000)));
+  assert.deepEqual(await session.history('utrecht', '2026-01-01', AbortSignal.timeout(1000)), { data: { entries: [], nextCursor: null } });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, '/api/history?before=2026-01-01');
+  assert.deepEqual(calls[1].init.headers, { Authorization: 'Bearer team' });
+  assert.equal(calls[1].init.cache, 'no-store');
 });
 
 test('concurrent requests share one lookup; failed lookups are retried', async () => {

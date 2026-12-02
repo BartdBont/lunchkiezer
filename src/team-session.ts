@@ -76,6 +76,26 @@ export function makeTeamSession(teamKey: string, deps: Deps) {
     if (current === lookup) current = null
   }
 
+  async function history(teamId: string, before: string | null, signal: AbortSignal): Promise<{ readonly data: unknown } | Failure> {
+    if (!teamKey) return { error: NO_LINK, retryable: false }
+    const lookup = context()
+    const team = await lookup
+    if ("error" in team) return team
+    if (team.teamId !== teamId) return { error: CHANGED, retryable: true }
+    const query = before ? `?before=${encodeURIComponent(before)}` : ""
+    const response = await deps.fetch(`${deps.apiOrigin}/api/history${query}`, {
+      cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      headers: { Authorization: `Bearer ${teamKey}` }
+    })
+    if (response.status === 401) {
+      forget(lookup)
+      return { error: NO_ACCESS, retryable: false }
+    }
+    if (response.status >= 500) return { error: OFFLINE, retryable: true }
+    const data: unknown = await response.json()
+    return response.ok ? { data } : { error: serverError(data), retryable: false }
+  }
+
   async function request(
     path: string,
     signal: AbortSignal,
@@ -121,5 +141,5 @@ export function makeTeamSession(teamKey: string, deps: Deps) {
     return { data }
   }
 
-  return { context, request }
+  return { context, request, history }
 }
