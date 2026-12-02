@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "conjure": {
+      "type": "remote",
+      "url": "https://api.conjure.design/mcp",
+      "enabled": true
+    }
+  }
+}

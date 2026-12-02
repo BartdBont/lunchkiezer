@@ -1,0 +1,9 @@
+node_modules/
+.scratch/
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env.local
+.env.*.local
+.release.wrangler.json
