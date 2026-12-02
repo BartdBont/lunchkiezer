@@ -6,8 +6,10 @@ import { CentralMessages, CentralTeam, makeCentralCommands } from "./central-api
 import { createKey } from "./round-api.ts"
 import { nextOperation } from "./operation.ts"
 import { shareLink } from "./route.ts"
+import { History, Team as RoundTeam } from "./schema.ts"
+import { isCurrentDetail } from "./detail-requests.ts"
 
-const View = Schema.Literals(["list", "create", "detail"])
+const View = Schema.Literals(["list", "create", "detail", "history"])
 const Role = Schema.Literals(["team", "admin"])
 const Pending = Schema.Struct({ name: Schema.String, operationId: Schema.String })
 
@@ -24,7 +26,10 @@ const CentralPageModel = Schema.Struct({
   creating: Schema.Boolean,
   pending: Schema.NullOr(Pending),
   revealed: Schema.NullOr(Role),
-  status: Schema.String
+  status: Schema.String,
+  detailGeneration: Schema.Int,
+  detailRound: Schema.NullOr(RoundTeam), roundLoading: Schema.Boolean, roundError: Schema.NullOr(Schema.String),
+  historyGeneration: Schema.Int, history: Schema.NullOr(History), historyLoading: Schema.Boolean, historyError: Schema.NullOr(Schema.String)
 })
 
 const CentralPageMessage = UiSchema.TaggedEnum({
@@ -34,6 +39,7 @@ const CentralPageMessage = UiSchema.TaggedEnum({
   EditedName: { value: Schema.String },
   SubmittedCreate: { operationId: Schema.String },
   RequestedTeams: {},
+  RequestedRound: {}, OpenedHistory: {}, RequestedHistory: {}, OpenedDetail: {},
   ToggledLink: { role: Role },
   PressedCopy: { link: Schema.Redacted(Schema.String), label: Schema.String },
   ...CentralMessages
@@ -62,6 +68,7 @@ function titleFor(model: Model) {
     case "list": return "Teams"
     case "create": return "Team aanmaken"
     case "detail": return model.justCreated ? "Team aangemaakt" : selectedTeam(model)?.teamName ?? "Team"
+    case "history": return "Teamgeschiedenis"
   }
 }
 
@@ -168,35 +175,132 @@ function DetailBody(h: H, model: Model, base: string, team: Team | null) {
       h.div.class("actions").children(back)
     ]
   }
+  const round = model.detailRound?.round
   return [
-    h.div.class("stack").children(
+    !model.justCreated && h.section.class("ticket").children(
+      h.h2.class("ticket-band").children("Ronde van vandaag"),
+      h.div.class("ticket-body detail-round").children(
+        model.roundLoading ? h.p.children("Ronde laden…") : model.roundError
+          ? h.div.class("stack").children(h.p.attr("role", "alert").children(model.roundError), ActionButton(h, "Opnieuw proberen", CentralPageMessage.RequestedRound(), "secondary"))
+          : !round ? h.p.children("Vandaag is er nog geen lunchronde.")
+            : h.div.class("detail-round").children(
+              h.p.class("meta").children(round.phase === "open" ? "Ronde open" : round.phase === "decision" ? "Beslisronde" : "Ronde afgerond"),
+              round.phase === "open" && team.adminToken && round.votesReceived !== null && round.participantCount != null &&
+                h.p.children(`${round.votesReceived} van ${round.participantCount} deelnemers hebben gestemd`),
+              round.phase === "open" && !team.adminToken && h.p.class("meta").children("Stemmenoverzicht niet beschikbaar zonder beheerlink."),
+              round.phase === "result" && round.result && h.p.children(`Uitslag: ${round.places.find(place => place.id === round.result?.winnerId)?.name ?? "Onbekend"}`),
+              round.phase !== "result" && (round.places.length
+                ? h.div.children(h.p.children("Lunchplekken"), h.ul.class("detail-places").children(round.places.map(place => h.li.key(place.id).children(place.name))))
+                : h.p.children("Nog geen lunchplekken."))
+            )
+      )
+    ),
+    !model.justCreated && ActionButton(h, "Teamgeschiedenis", CentralPageMessage.OpenedHistory(), "secondary"),
+    model.justCreated ? h.div.class("stack").children(
       AccessCard(h, model, base, "team", team.teamToken),
       AccessCard(h, model, base, "admin", team.adminToken)
-    ),
+    ) : h.details.class("ticket team-links").children(
+      h.summary.children("Team- en beheerlink"),
+      h.div.class("stack team-links-content").children(
+        AccessCard(h, model, base, "team", team.teamToken),
+        AccessCard(h, model, base, "admin", team.adminToken)
+      )),
     h.div.class("actions").children(back)
   ]
 }
 
+function HistoryBody(h: H, model: Model) {
+  return [
+    h.section.class("ticket").children(
+      h.h2.class("ticket-band").children(selectedTeam(model)?.teamName ?? "Team"),
+      h.div.class("ticket-body detail-round").children(
+        model.history?.entries.length ? h.ul.class("detail-places").children(model.history.entries.map(item =>
+          h.li.key(item.date).children(`${item.date} · ${item.placeName}`))) :
+          !model.historyLoading && !model.historyError && h.p.children("Nog geen uitslagen."),
+        model.historyLoading && h.p.attr("role", "status").children("Geschiedenis laden…"),
+        model.historyError && h.p.attr("role", "alert").children(model.historyError),
+        !model.historyLoading && (model.historyError || model.history?.nextCursor) &&
+          ActionButton(h, model.historyError ? "Opnieuw proberen" : "Meer laden", CentralPageMessage.RequestedHistory(), "secondary")
+      )
+    ),
+    ActionButton(h, "Terug naar team", CentralPageMessage.OpenedDetail(), "secondary")
+  ]
+}
+
 export function makeCentralPage(token: string, base: string) {
-  const { RequestTeams, CreateTeam, CopyLink } = makeCentralCommands(Redacted.make(token))
+  const { RequestTeams, CreateTeam, CopyLink, RequestDetailRound, RequestDetailHistory } = makeCentralCommands(Redacted.make(token))
   const leave = { revealed: null, status: "", error: null } as const
 
   return Html.component({ name: "CentralPage", model: CentralPageModel, message: CentralPageMessage }).make({
     init: $ => $.set({
       view: "list", teams: null, loading: !!token, revision: 0, error: token ? null : "Open de centrale beheerlink.",
       retryable: false, selected: null, justCreated: false, name: "", creating: false, pending: null,
-      revealed: null, status: ""
+      revealed: null, status: "", detailGeneration: 0, detailRound: null, roundLoading: false, roundError: null,
+      historyGeneration: 0, history: null, historyLoading: false, historyError: null
     }).run(...(token ? [RequestTeams.make({ revision: 0 })] : [])),
     update: {
       OpenedList: $ => {
         if ($.model.creating) return $.model
         const revision = $.model.revision + 1
-        return $.evolve({ view: "list", selected: null, justCreated: false, loading: !!token, revision, ...leave })
+        return $.evolve({ view: "list", selected: null, justCreated: false, loading: !!token, revision,
+          detailGeneration: $.model.detailGeneration + 1, historyGeneration: $.model.historyGeneration + 1, ...leave })
           .run(FocusContent(), ...(token ? [RequestTeams.make({ revision })] : []))
       },
       OpenedCreate: $ => $.evolve({ view: "create", ...leave }).run(HtmlCommand.focus(NameField, silent)),
-      OpenedTeam: ($, { teamId }) =>
-        $.evolve({ view: "detail", selected: teamId, justCreated: false, ...leave }).run(FocusContent()),
+      OpenedTeam: ($, { teamId }) => {
+        const team = $.model.teams?.find(item => item.teamId === teamId)
+        const credential = team?.adminToken ?? team?.teamToken
+        const generation = $.model.detailGeneration + 1
+        return $.evolve({ view: "detail", selected: teamId, justCreated: false, detailGeneration: generation,
+          historyGeneration: $.model.historyGeneration + 1, detailRound: null, roundLoading: !!credential,
+          roundError: credential ? null : "Er is geen teamlink beschikbaar.", history: null, historyLoading: false, historyError: null, ...leave })
+          .run(FocusContent(), ...(credential ? [RequestDetailRound.make({ teamId, generation, credential })] : []))
+      },
+      RequestedRound: $ => {
+        const team = selectedTeam($.model)
+        const credential = team?.adminToken ?? team?.teamToken
+        if (!team || !credential) return $.model
+        const generation = $.model.detailGeneration + 1
+        return $.evolve({ detailGeneration: generation, roundLoading: true, roundError: null })
+          .run(RequestDetailRound.make({ teamId: team.teamId, generation, credential }))
+      },
+      ReceivedDetailRound: ($, { teamId, generation, team }) =>
+        !isCurrentDetail($.model.selected, $.model.detailGeneration, $.model.view, teamId, generation, "detail")
+          ? $.model : $.evolve({ detailRound: team, roundLoading: false, roundError: null }),
+      FailedDetailRound: ($, { teamId, generation, error }) =>
+        !isCurrentDetail($.model.selected, $.model.detailGeneration, $.model.view, teamId, generation, "detail")
+          ? $.model : $.evolve({ roundLoading: false, roundError: error }),
+      OpenedHistory: $ => {
+        const team = selectedTeam($.model)
+        const credential = team?.adminToken ?? team?.teamToken
+        if (!team) return $.model
+        const generation = $.model.historyGeneration + 1
+        return $.evolve({ view: "history", historyGeneration: generation, history: null, historyLoading: !!credential,
+          historyError: credential ? null : "Er is geen teamlink beschikbaar." })
+          .run(FocusContent(), ...(credential ? [RequestDetailHistory.make({ teamId: team.teamId, generation, before: null, credential })] : []))
+      },
+      RequestedHistory: $ => {
+        const team = selectedTeam($.model)
+        const credential = team?.adminToken ?? team?.teamToken
+        if (!team || !credential || $.model.historyLoading) return $.model
+        const generation = $.model.historyGeneration + 1
+        return $.evolve({ historyGeneration: generation, historyLoading: true, historyError: null })
+          .run(RequestDetailHistory.make({ teamId: team.teamId, generation, before: $.model.history?.nextCursor ?? null, credential }))
+      },
+      ReceivedDetailHistory: ($, { teamId, generation, before, history }) =>
+        !isCurrentDetail($.model.selected, $.model.historyGeneration, $.model.view, teamId, generation, "history")
+          ? $.model : $.evolve({ history: { ...history, entries: before ? [...($.model.history?.entries ?? []), ...history.entries] : history.entries }, historyLoading: false, historyError: null }),
+      FailedDetailHistory: ($, { teamId, generation, error }) =>
+        !isCurrentDetail($.model.selected, $.model.historyGeneration, $.model.view, teamId, generation, "history")
+          ? $.model : $.evolve({ historyLoading: false, historyError: error }),
+      OpenedDetail: $ => {
+        const team = selectedTeam($.model)
+        const credential = team?.adminToken ?? team?.teamToken
+        const generation = $.model.detailGeneration + 1
+        return $.evolve({ view: "detail", justCreated: false, detailGeneration: generation, historyGeneration: $.model.historyGeneration + 1,
+          roundLoading: !!credential, roundError: credential ? null : "Er is geen teamlink beschikbaar." })
+          .run(FocusContent(), ...(team && credential ? [RequestDetailRound.make({ teamId: team.teamId, generation, credential })] : []))
+      },
       EditedName: ($, { value }) => $.evolve({ name: value, error: null }),
       SubmittedCreate: ($, { operationId }) => {
         if ($.model.creating || !token) return $.model
@@ -252,7 +356,7 @@ export function makeCentralPage(token: string, base: string) {
           h.p.class("meta status").attr("role", "status").children(model.status),
           model.view === "list" ? ListBody(h, model)
             : model.view === "create" ? CreateBody(h, model)
-              : DetailBody(h, model, base, team)
+              : model.view === "history" ? HistoryBody(h, model) : DetailBody(h, model, base, team)
         )
       )
     }

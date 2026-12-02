@@ -564,6 +564,11 @@ main[tabindex="-1"]:focus, .option input:focus-visible { outline: none; }
 .team-list .button { flex: none; inline-size: 112px; }
 
 .access-head { display: grid; gap: 6px; padding: var(--space-md) var(--space-lg); }
+.detail-round { display: grid; gap: var(--space-md); }
+.detail-places { padding-inline-start: var(--space-lg); margin-block: var(--space-xs) 0; }
+.team-links > summary { cursor: pointer; padding: var(--space-md) var(--space-lg); font-weight: 700; }
+.team-links > summary:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+.team-links-content { padding: 0 var(--space-lg) var(--space-lg); }
 .access-head h2 { font-size: 1.125rem; line-height: 1.25; }
 .access-action { display: grid; gap: var(--space-xs); padding: 0 var(--space-lg) var(--space-lg); }
 
