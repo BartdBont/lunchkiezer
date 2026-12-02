@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { fresh, targets } from './release.mjs';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fresh, smoke, targets } from './release.mjs';
 
 const config = JSON.parse(await readFile('wrangler.jsonc', 'utf8'));
 const vars = {
@@ -59,5 +61,113 @@ test('requires a first-attempt release at the current main SHA', async () => {
   } finally {
     process.env = saved;
     globalThis.fetch = fetch;
+  }
+});
+
+test('smoke retries only initial transient availability failures', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lunch-smoke-'));
+  const cwd = process.cwd();
+  const saved = { ...process.env };
+  const fetch = globalThis.fetch;
+  try {
+    await mkdir(join(dir, 'dist/assets'), { recursive: true });
+    const html = '<script src="/assets/main.js"></script>';
+    await writeFile(join(dir, 'dist/index.html'), html);
+    await writeFile(join(dir, 'dist/assets/main.js'), 'script');
+    process.chdir(dir);
+    Object.assign(process.env, { TEST_ORIGIN: 'https://example.test', SMOKE_TEAM_TOKEN: 'token' });
+    const calls = [];
+    let waits = 0;
+    globalThis.fetch = async (url, options) => {
+      calls.push([url, options]);
+      if (calls.length === 1) return new Response(null, { status: 503 });
+      if (calls.length === 2) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+      if (url.endsWith('/assets/main.js')) return new Response('script');
+      if (url.endsWith('/api/team')) return Response.json({ teamId: 'online-concepts' });
+      return new Response(html);
+    };
+    await smoke(async () => { waits++; });
+    assert.equal(waits, 2);
+    assert.equal(calls.length, 5);
+    assert.equal(calls[4][1].headers.Authorization, 'Bearer token');
+
+    for (const code of ['UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']) {
+      let count = 0;
+      globalThis.fetch = async url => {
+        count++;
+        if (count === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code } });
+        if (url.endsWith('/')) return new Response(html);
+        if (url.endsWith('/assets/main.js')) return new Response('script');
+        return Response.json({ teamId: 'online-concepts' });
+      };
+      await smoke(async () => {});
+      assert.equal(count, 4);
+      count = 0;
+      globalThis.fetch = async () => {
+        count++;
+        throw Object.assign(new TypeError('fetch failed'), { cause: { code } });
+      };
+      await assert.rejects(smoke(async () => {}), error => error.cause?.code === code);
+      assert.equal(count, 4);
+    }
+
+    let count = 0;
+    globalThis.fetch = async () => { count++; return new Response(null, { status: 503 }); };
+    await assert.rejects(smoke(async () => {}), /HTTP 503/);
+    assert.equal(count, 4);
+    count = 0;
+    globalThis.fetch = async () => { count++; return new Response(null, { status: 403 }); };
+    await assert.rejects(smoke(async () => {}), /HTTP 403/);
+    assert.equal(count, 1);
+    count = 0;
+    globalThis.fetch = async () => {
+      count++;
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'CERT_HAS_EXPIRED' } });
+    };
+    await assert.rejects(smoke(async () => {}), error => error.cause?.code === 'CERT_HAS_EXPIRED');
+    assert.equal(count, 1);
+    count = 0;
+    globalThis.fetch = async () => { count++; return new Response('wrong'); };
+    await assert.rejects(smoke(async () => {}), /HTML differs/);
+    assert.equal(count, 1);
+    count = 0;
+    globalThis.fetch = async url => {
+      count++;
+      return url.endsWith('/') ? new Response(html) : new Response(null, { status: 503 });
+    };
+    await assert.rejects(smoke(async () => {}), /assets\/main.js: HTTP 503/);
+    assert.equal(count, 2);
+    count = 0;
+    globalThis.fetch = async url => {
+      count++;
+      if (url.endsWith('/')) return new Response(html);
+      if (url.endsWith('/assets/main.js')) return new Response('wrong');
+      throw new Error('unexpected API request');
+    };
+    await assert.rejects(smoke(async () => {}), /script differs/);
+    assert.equal(count, 2);
+    count = 0;
+    globalThis.fetch = async url => {
+      count++;
+      if (url.endsWith('/')) return new Response(html);
+      if (url.endsWith('/assets/main.js')) return new Response('script');
+      return new Response(null, { status: 503 });
+    };
+    await assert.rejects(smoke(async () => {}), /api\/team: HTTP 503/);
+    assert.equal(count, 3);
+    count = 0;
+    globalThis.fetch = async url => {
+      count++;
+      if (url.endsWith('/')) return new Response(html);
+      if (url.endsWith('/assets/main.js')) return new Response('script');
+      return new Response(null, { status: 401 });
+    };
+    await assert.rejects(smoke(async () => {}), /api\/team: HTTP 401/);
+    assert.equal(count, 3);
+  } finally {
+    process.chdir(cwd);
+    process.env = saved;
+    globalThis.fetch = fetch;
+    await rm(dir, { recursive: true, force: true });
   }
 });
