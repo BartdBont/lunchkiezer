@@ -59,7 +59,7 @@ async function prepare(environment) {
   console.log(`Validated ${environment}: account ${target.account}, Worker ${target.worker}, D1 ${target.database} (${target.id})`);
 }
 
-async function smoke() {
+export async function smoke(wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const origin = process.env.TEST_ORIGIN;
   const token = process.env.SMOKE_TEAM_TOKEN;
   if (!origin || !token) throw new Error('Missing test origin or smoke token');
@@ -68,7 +68,20 @@ async function smoke() {
     if (!response.ok) throw new Error(`Smoke ${path}: HTTP ${response.status}`);
     return response;
   };
-  const html = await (await request('/')).text();
+  let response;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      response = await fetch(`${origin}/`, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+    } catch (error) {
+      if (attempt === 3 || !(error.name === 'TimeoutError' || ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(error.cause?.code))) throw error;
+    }
+    if (response && (![502, 503, 504].includes(response.status) || attempt === 3)) break;
+    await response?.body?.cancel();
+    response = undefined;
+    await wait(2000);
+  }
+  if (!response.ok) throw new Error(`Smoke /: HTTP ${response.status}`);
+  const html = await response.text();
   if (html !== await readFile('dist/index.html', 'utf8')) throw new Error('Test HTML differs from release artifact');
   const asset = html.match(/\bsrc="(?:\.\/|\/)(assets\/[^"?#]+\.js)"/);
   if (!asset) throw new Error('No entry script in release HTML');
