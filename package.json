@@ -1,0 +1,28 @@
+{
+  "name": "lunchkiezer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "dev:api": "wrangler dev --local",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "check": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "build": "vite build",
+    "test": "node --test worker/*.test.mjs src/*.test.mjs"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c6",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c6",
+    "canvas-confetti": "^1.9.4",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260702.1",
+    "@types/canvas-confetti": "^1.9.0",
+    "miniflare": "^4.20260730.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "wrangler": "^4.169.1"
+  }
+}
