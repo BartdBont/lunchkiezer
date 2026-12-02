@@ -62,3 +62,31 @@ pnpm check
 pnpm test
 pnpm build
 ```
+
+## Release
+
+Pull requests draaien zonder deploymentsecrets `check`, `test` en `build`. Een push naar `main` start dezelfde controles en bouwt één frontend- en Worker-artifact. Daarna volgen testmigraties, testdeploy en een smoke-test van de gebouwde HTML, JavaScript en de ingelogde D1-API. Pas daarna wacht productie op goedkeuring. Beide deployments gebruiken dezelfde commit, migraties en build uit dezelfde workflowrun. Na de goedkeuring controleert de workflow opnieuw of die commit nog de `main`-tip is; een verouderde release stopt. Er is geen automatische productiesmoke-test.
+
+### Eenmalig inrichten vóór de eerste release
+
+Er wordt niets automatisch ingericht. De placeholder-ID's in `wrangler.jsonc` zijn niet voor remote gebruik. De workflow maakt lokaal een tijdelijke config uit de instellingen hieronder en weigert ontbrekende of gelijke database-ID's, afwijkende namen en onbereikbare doelen. De Workers en databases moeten al bestaan; de Worker-deployment moet opvraagbaar zijn. Stel in dezelfde Cloudflare-account twee aparte D1-databases en Workers in:
+
+| Omgeving | Worker | D1-database | GitHub environment |
+| --- | --- | --- | --- |
+| Test | `lunchkiezer-test` | `lunchkiezer-test` | `test` |
+| Productie | `lunchkiezer-production` | `lunchkiezer-production` | `production` |
+
+- Maak in GitHub **vooraf** beide environments aan; GitHub kan anders bij de eerste run een onbeschermde environment aanmaken. Configureer `production` met verplichte reviewers, voorkom zelfgoedkeuring en administrator-bypass, en beperk deployments tot `main`. Controleer of het GitHub-abonnement en de repositoryzichtbaarheid deze regels ondersteunen. Beperk ook `test` tot `main` en bescherm `main` en workflowwijzigingen met verplichte review. Stel de PR-check als verplichte branch-check in. Geef uitsluitend vertrouwde beheerders rechten om workflows, environments en variabelen te wijzigen.
+- Stel repositoryvariabelen `CLOUDFLARE_ACCOUNT_ID` (32 hextekens), `TEST_D1_ID` en `PRODUCTION_D1_ID` (verschillende D1-UUID's) in. Gebruik geen environmentvariabelen met dezelfde namen die deze waarden overschrijven. `TEST_ORIGIN` moet exact `https://lunchkiezer-test.<account-subdomain>.workers.dev` zijn, zonder afsluitende slash; schakel deze test-URL in. Een eigen domein als testorigin wordt niet ondersteund.
+- Stel in **elk** GitHub environment een eigen secret `CLOUDFLARE_API_TOKEN` in: beperk het token tot de bedoelde account en tot de benodigde rechten voor Worker-deployments en D1-migraties/lezen. Controleer de daadwerkelijk beschikbare Cloudflare-scope en beperk resources waar mogelijk. Gebruik geen repositorysecret met die naam. Een accountbreed token kan ondanks validatie andere resources wijzigen als vertrouwde workflowcode wordt aangepast.
+- Stel uitsluitend in GitHub environment `test` het secret `SMOKE_TEAM_TOKEN` in met de testwaarde van `TEAM_TOKEN`. De test controleert `GET /api/team` als Online Concepts; de bijbehorende testdatabase moet gemigreerd zijn. De token verschijnt niet in URL's of logs.
+- Stel in Cloudflare per Worker afzonderlijke Worker-secrets `TEAM_TOKEN`, `ADMIN_TOKEN`, `CENTRAL_TOKEN` en `CREDENTIAL_KEY` in; gebruik geen productiesecrets in test en zet ze niet in GitHub Actions, code of logs. Volg de sleutelvereisten en back-upinstructies onder **Centraal teambeheer configureren**. Worker-secrets blijven bij een Wrangler-deploy behouden. Configureer zo nodig andere Worker-variabelen bewust: niet in de Wrangler-config opgegeven dashboard-variabelen kunnen bij deploy verdwijnen.
+- Activeer op test en productie static assets en controleer bereikbaarheid en routing. `/api` en `/api/*` gaan eerst naar de Worker; overige paden serveren `dist` met SPA-fallback. De test gebruikt de workers.dev-origin van de opgegeven account. Richt productie-URL en DNS afzonderlijk in; deze workflow controleert ze niet.
+
+### Veilig uitrollen en herstellen
+
+De vaste workflow-concurrencygroep omvat CI tot en met productie, dus zolang een productieapproval wacht, wachten ook nieuwe testreleases. `queue: max` laat maximaal 100 runs wachten; daarboven worden runs geannuleerd. GitHub ordent op het moment van wachten, niet op commitvolgorde. Bij het starten van test en na de productieapproval stopt een run die niet meer op de huidige `main` staat. Een nieuwe push ná die controle kan nog tijdens de mutatie binnenkomen; de lopende release mag afronden. Reruns worden geweigerd: maak na herstel een nieuwe push naar `main`, zodat test en productie opnieuw samen lopen. Een volgende commit kan alle nog niet toegepaste migraties meenemen; verwijder of wijzig toegepaste migraties niet.
+
+Gebruik geen ander deploypad naast deze workflow. Concurrency voorkomt geen externe dashboard- of CLI-deploy en is geen externe lock. Bij annulering, timeout, runneruitval of andere onduidelijke mutatie kan een Cloudflare-verzoek nog doorlopen nadat GitHub de lock vrijgeeft. **Pauzeer dan direct verdere releases en blokkeer pending runs handmatig**; dat gebeurt niet automatisch. Onderzoek vóór hervatten voor de getroffen omgeving de toegepaste én openstaande D1-migraties (`d1_migrations` en `wrangler d1 migrations list ... --remote`), Worker-versies, actieve deployment en trafficverdeling in Cloudflare. Vergelijk commit/run-metadata en wacht op voltooiing van eventuele lopende operaties. Herstel of rol alleen terug na vaststelling van de echte toestand; maak daarna een nieuwe release. Deze werkwijze garandeert geen waterdichte volgorde bij een onbekende externe operatie.
+
+Migraties en Worker-deploy zijn geen transactie. Zorg dat migraties compatibel zijn met de nog actieve Worker (expand/migrate/contract), test ze eerst, maak een herstelplan en controleer een bruikbare D1-back-up en een afzonderlijke veilige back-up van `CREDENTIAL_KEY`. Bij een mislukte reeks kunnen eerdere migraties al toegepast zijn. Een D1-restore of oudere Worker kan gegevens verliezen of incompatibel zijn: bepaal eerst de impact en controleer na herstel database, actieve versie, traffic en app. Test het herstel vooraf; een Wrangler-back-up is geen bewezen herstelprocedure.

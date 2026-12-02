@@ -10,5 +10,25 @@
       "database_id": "REPLACE_WITH_D1_DATABASE_ID",
       "migrations_dir": "worker/migrations"
     }
-  ]
+  ],
+  "env": {
+    "test": {
+      "name": "lunchkiezer-test",
+      "assets": {
+        "directory": "./dist",
+        "not_found_handling": "single-page-application",
+        "run_worker_first": ["/api", "/api/*"]
+      },
+      "d1_databases": [{ "binding": "DB", "database_name": "lunchkiezer-test", "database_id": "REPLACE_TEST_D1_DATABASE_ID", "migrations_dir": "worker/migrations" }]
+    },
+    "production": {
+      "name": "lunchkiezer-production",
+      "assets": {
+        "directory": "./dist",
+        "not_found_handling": "single-page-application",
+        "run_worker_first": ["/api", "/api/*"]
+      },
+      "d1_databases": [{ "binding": "DB", "database_name": "lunchkiezer-production", "database_id": "REPLACE_PRODUCTION_D1_DATABASE_ID", "migrations_dir": "worker/migrations" }]
+    }
+  }
 }
