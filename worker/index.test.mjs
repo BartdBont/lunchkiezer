@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import ts from 'typescript';
 import { Miniflare } from 'miniflare';
 
@@ -373,7 +375,7 @@ test('central creation is idempotent and credentials are unique, encrypted and r
 });
 
 test('credentials survive a Worker restart with the same database and key', async t => {
-  const dir = await mkdtemp('/tmp/opencode/lunchkiezer-');
+  const dir = await mkdtemp(path.join(tmpdir(), 'lunchkiezer-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const options = { modules: true, script, compatibilityDate: '2026-01-01', d1Databases: ['DB'], d1Persist: dir,
     bindings: { TEAM_TOKEN: 'team-token', ADMIN_TOKEN: 'admin-token', CENTRAL_TOKEN: key('1'), CREDENTIAL_KEY: key('2') } };
